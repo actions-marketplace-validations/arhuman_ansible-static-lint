@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/arhuman/ansible-static-lint/internal/parse"
 )
 
 // childTasks is a task list carrying a key-order violation. Its content does
@@ -35,7 +37,7 @@ func repo(t *testing.T, files map[string]string) string {
 // the include pass added, keyed by path.
 func expanded(t *testing.T, excluded ...string) map[string]string {
 	t.Helper()
-	items, soft, err := Walk([]string{"."}, excluded)
+	items, soft, err := walkUnconfigured([]string{"."}, excluded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,13 +45,29 @@ func expanded(t *testing.T, excluded ...string) map[string]string {
 		t.Fatalf("unexpected soft errors: %v", soft)
 	}
 	out := map[string]string{}
-	for _, it := range ExpandIncludes(items, excluded) {
+	for _, it := range expandIncludes(WorkingDir(), items, excluded) {
 		out[it.Path] = it.Kind
 	}
 	return out
 }
 
-// TestIncludedFileInheritsItsSection is the core of issue 0008, and the table
+// expandIncludes drives Includes the way lint does, loading every file of each
+// round, and returns all the children it added.
+func expandIncludes(project string, items []Item, excluded []string) []Item {
+	in := NewIncludes(project, items, excluded)
+	var added []Item
+	for round := items; ; {
+		for _, it := range round {
+			in.Found(it, parse.Load(it.Path, it.Abs, it.Kind))
+		}
+		if round = in.Next(); len(round) == 0 {
+			return added
+		}
+		added = append(added, round...)
+	}
+}
+
+// TestIncludedFileInheritsItsSection is the core of include expansion, and the table
 // is measured against ansible-lint 26.8.0 rather than reasoned about: an
 // include under `tasks:` or `handlers:` yields a child the task rules match,
 // and the same include under `pre_tasks:` or `post_tasks:` does not, because
@@ -262,6 +280,37 @@ func TestExcludedIncludeIsSkipped(t *testing.T) {
 	}
 }
 
+// TestExpandIncludesStaysInsideProjectDir pins that a child resolving outside
+// the working directory is never read, whether named with `../`, found by the
+// walk up through ancestors, or in a sibling sharing the directory's prefix.
+// Upstream's is_excluded skips the same children.
+func TestExpandIncludesStaysInsideProjectDir(t *testing.T) {
+	root := repo(t, map[string]string{
+		"proj/pb.yml": "---\n" +
+			"- name: P\n" +
+			"  hosts: localhost\n" +
+			"  tasks:\n" +
+			"    - name: Up\n" +
+			"      ansible.builtin.include_tasks: ../outside/secret.yml\n" +
+			"    - name: Ancestor\n" +
+			"      ansible.builtin.include_tasks: ancestor.yml\n" +
+			"    - name: Sibling\n" +
+			"      ansible.builtin.include_tasks: ../proj-evil/child.yml\n" +
+			"    - name: Inside\n" +
+			"      ansible.builtin.include_tasks: child.yml\n",
+		"proj/child.yml":      childTasks,
+		"outside/secret.yml":  childTasks,
+		"ancestor.yml":        childTasks,
+		"proj-evil/child.yml": childTasks,
+	})
+	t.Chdir(filepath.Join(root, "proj"))
+
+	got := expanded(t)
+	if len(got) != 1 || got["child.yml"] != "tasks" {
+		t.Fatalf("expanded = %v, want only child.yml as tasks", got)
+	}
+}
+
 // TestMissingIncludeIsSilent covers a target that does not exist. Upstream
 // creates the lintable and then skips it because the path is not there, so
 // astl reports nothing rather than treating it as an unchecked file.
@@ -301,8 +350,8 @@ func TestImportPlaybookInheritsPlaybookKind(t *testing.T) {
 			"        msg: hi\n",
 	})
 
-	if got := expanded(t)["other/second.yml"]; got != KindPlaybook {
-		t.Fatalf("other/second.yml kind = %q, want %q", got, KindPlaybook)
+	if got := expanded(t)["other/second.yml"]; got != parse.KindPlaybook {
+		t.Fatalf("other/second.yml kind = %q, want %q", got, parse.KindPlaybook)
 	}
 }
 
@@ -322,7 +371,7 @@ func TestIncludedFileIsAddedUnderBothKinds(t *testing.T) {
 		"child.yml": childTasks,
 	})
 
-	items, _, err := Walk([]string{"."}, nil)
+	items, _, err := walkUnconfigured([]string{"."}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,11 +381,11 @@ func TestIncludedFileIsAddedUnderBothKinds(t *testing.T) {
 			walked = it.Kind
 		}
 	}
-	if walked != KindYAML {
+	if walked != parse.KindYAML {
 		t.Fatalf("the walk classified child.yml as %q, want %q; the fixture no longer tests what it means to",
-			walked, KindYAML)
+			walked, parse.KindYAML)
 	}
-	if got := ExpandIncludes(items, nil); len(got) != 1 || got[0].Kind != "tasks" {
-		t.Fatalf("ExpandIncludes = %v, want one added entry under tasks beside the walk's yaml one", got)
+	if got := expandIncludes(WorkingDir(), items, nil); len(got) != 1 || got[0].Kind != "tasks" {
+		t.Fatalf("expandIncludes = %v, want one added entry under tasks beside the walk's yaml one", got)
 	}
 }

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/arhuman/ansible-static-lint/internal/rules"
 	"github.com/arhuman/ansible-static-lint/internal/safeio"
 )
 
@@ -48,10 +51,6 @@ type Config struct {
 // filenames are the config files ansible-lint looks for, in its own order
 // (`CONFIG_FILENAMES` in upstream's constants.py). The first one that exists
 // wins, and the rest are not merged into it.
-//
-// Reading only `.ansible-lint` was worth 607 false positives on dell/omnia,
-// which keeps its policy at `.config/ansible-lint.yml`: none of its skip_list,
-// profile or exclude_paths applied.
 var filenames = []string{
 	".ansible-lint",
 	".ansible-lint.yml",
@@ -60,18 +59,34 @@ var filenames = []string{
 	".config/ansible-lint.yaml",
 }
 
+// Filenames returns the config file names Load looks for, relative to the
+// directory searched, in the order it tries them.
+func Filenames() []string {
+	return slices.Clone(filenames)
+}
+
+// Find returns the path of the config file Load(dir) reads, or "" when there is
+// none. A path that exists but cannot be inspected is returned, so that reading
+// it reports why.
+func Find(dir string) string {
+	for _, name := range filenames {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			return p
+		}
+	}
+	return ""
+}
+
 // Load reads the first of filenames that exists under dir. No config file at
 // all yields an empty config, which is not an error: a repository is free not
 // to configure the linter.
 func Load(dir string) (Config, error) {
-	for _, name := range filenames {
-		c, err := LoadFile(filepath.Join(dir, filepath.FromSlash(name)))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		return c, err
+	p := Find(dir)
+	if p == "" {
+		return Config{}, nil
 	}
-	return Config{}, nil
+	return LoadFile(p)
 }
 
 // LoadFile reads one config file by path, as `-c` does. A missing file is
@@ -90,6 +105,11 @@ func LoadFile(path string) (Config, error) {
 	if c.VarNamingPattern != "" {
 		if _, err := regexp.Compile(c.VarNamingPattern); err != nil {
 			return c, fmt.Errorf("config: var_naming_pattern: %w", err)
+		}
+	}
+	if c.LoopVarPrefix != "" {
+		if _, err := rules.CompileLoopVarPrefix(c.LoopVarPrefix, "role"); err != nil {
+			return c, fmt.Errorf("config: loop_var_prefix: %w", err)
 		}
 	}
 	return c, nil

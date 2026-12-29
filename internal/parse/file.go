@@ -13,6 +13,48 @@ import (
 	"github.com/arhuman/ansible-static-lint/internal/safeio"
 )
 
+// Kind names compared by the rules. They live here, beside File.Kind, because
+// discover assigns them and imports this package. Kinds outside this set are
+// still assigned but carry no rule.
+const (
+	KindPlaybook         = "playbook"
+	KindTasks            = "tasks"
+	KindHandlers         = "handlers"
+	KindMeta             = "meta"
+	KindMetaRuntime      = "meta-runtime"
+	KindGalaxy           = "galaxy"
+	KindRole             = "role"
+	KindYAML             = "yaml"
+	KindVars             = "vars"
+	KindRequirements     = "requirements"
+	KindReno             = "reno"
+	KindTestMeta         = "test-meta"
+	KindJinja2           = "jinja2"
+	KindText             = "text"
+	KindPython           = "python"
+	KindSanityIgnoreFile = "sanity-ignore-file"
+)
+
+// nonYAMLKinds are the kinds whose files are not YAML documents. They are
+// discovered because astl has text-level rules for some of them (a sanity
+// ignore list) and because upstream's kind map names them, so failing to parse
+// one as YAML is the expected outcome rather than a file left unchecked.
+var nonYAMLKinds = map[string]bool{
+	KindJinja2:           true,
+	KindText:             true,
+	KindPython:           true,
+	KindSanityIgnoreFile: true,
+}
+
+// IsYAMLKind reports whether kind names files astl reads as YAML documents.
+// Callers use it to tell a parse failure that hid a file from the rules from
+// one that was never going to parse in the first place, and to keep the yaml
+// rules off files that are not YAML. An unknown kind counts as YAML: every
+// kind discovery assigns outside nonYAMLKinds is a YAML document.
+func IsYAMLKind(kind string) bool {
+	return !nonYAMLKinds[kind]
+}
+
 // File is a loaded lintable YAML file.
 type File struct {
 	// Path is the path used in output.
@@ -90,8 +132,8 @@ func LoadBytes(path, abs, kind string, data []byte) *File {
 		f.Root = docs[0].Content[0]
 	}
 	// A yaml kind that parses as a list of plays is really a playbook.
-	if f.Kind == "yaml" && looksLikePlaybook(f.Root) {
-		f.Kind = "playbook"
+	if f.Kind == KindYAML && looksLikePlaybook(f.Root) {
+		f.Kind = KindPlaybook
 	}
 	return f
 }
@@ -172,7 +214,7 @@ func looksLikePlaybook(root *yaml.Node) bool {
 		return false
 	}
 	// Mirrors upstream's _guess_kind: a first play holding only an
-	// import_playbook is still a playbook (astl issue 0010).
+	// import_playbook is still a playbook.
 	return MapHas(first, "hosts") || MapHas(first, "import_playbook") ||
 		MapHas(first, "ansible.builtin.import_playbook")
 }

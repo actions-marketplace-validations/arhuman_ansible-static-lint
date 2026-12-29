@@ -8,6 +8,82 @@ All notable changes to this project are documented here. Format:
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+### Added - 2026-12-09
+
+- `-f codeclimate` writes a JSON array of CodeClimate issues, the format the
+  VS Code Ansible extension reads, so it can run astl in place of ansible-lint.
+  A file astl could not check is reported as an `astl[unchecked]` issue, and a
+  clean run writes `[]`. See docs/editors.md for the setup.
+- `--offline` and `--nocolor` are accepted and ignored, for ansible-lint
+  compatibility.
+- `--fix` is refused with exit 1 and a message naming the editor setting to
+  turn off.
+
+### Changed - 2026-10-19
+
+- The GitHub Action now verifies the release's cosign signature before running
+  the binary, bound to `release.yml` at the requested tag, and then checks the
+  archive against the signed checksums. A tampered release used to pass, since
+  its checksum file came from the same release. A `version` before v0.1.2,
+  which ships no Sigstore bundle, now fails the step.
+- Each file is now read and parsed once per run. Include discovery used to read
+  every playbook and task file, and parse those mentioning an include, in a
+  serial pass before linting started; it now reads what the linting workers
+  already parsed. Output is unchanged. On a 1500-file tree whose files mention
+  `include`, a run takes 98 ms instead of 276 ms.
+
+### Fixed - 2026-10-19
+
+- On Windows, the SARIF `workingDirectory` is now a valid file URI
+  (`file:///C:/...`). It used to escape the backslashes and read the drive as
+  the URI's host, so consumers could not resolve result paths against it.
+
+## [0.7.2] - 2026-10-19
+
+### Fixed - 2026-10-19
+
+- Diagnostics on stderr are stripped of control characters, as pep8 output
+  already was. A filename or `.yamllint` value holding a newline could print a
+  line of its choosing into the CI log, including a GitHub workflow command,
+  and ANSI or OSC sequences reached the terminal.
+- A FIFO named by a `.yamllint` `extends` or `ignore-from-file`, or reached
+  through a symlink, is refused instead of hanging the run, in the same wording
+  as a missing file. SECURITY.md now documents that these keys may name any
+  readable file on the host, as in upstream yamllint.
+
+## [0.7.1] - 2026-10-19
+
+### Fixed - 2026-10-19
+
+- The release script now stamps every version pin it owns, however far behind
+  it is, and refuses to release when one is left at another version. It used
+  to rewrite only pins matching the previous tag, so `docs/ci.md` stayed at
+  `@v0.2.0` through five releases.
+
+### Changed - 2026-10-18
+
+- An invalid `loop_var_prefix` now fails the run at config load, as an invalid
+  `var_naming_pattern` already did, instead of silently disabling
+  loop-var-prefix. Patterns using Python-only syntax such as lookahead are
+  rejected this way.
+- The GitHub Action runs the astl release it shipped with by default, instead
+  of the newest release. Pinning the action to a tag or SHA now pins the
+  binary too; `version: latest` keeps the old behaviour.
+
+### Fixed - 2026-10-18
+
+- An include or import resolving outside the project root is no longer
+  followed. A linted playbook could name `../secret.yml` or `/etc/hosts` and
+  have astl read and report on it; ansible-lint skips those files too. The
+  root is found as ansible-lint finds its project directory (nearest `.git`,
+  `.hg` or config file above the linted paths), so an include of
+  `../common.yml` from a repository subdirectory is followed, as upstream does.
+- A symlink in the linted tree whose target lies outside the project root is
+  no longer read or reported, matching ansible-lint. A path named on the
+  command line is still linted wherever it points.
+
 ### Fixed - 2026-09-24
 
 - The action publishes its `exit-code` output again, and `fail-on-findings:
@@ -153,7 +229,7 @@ All notable changes to this project are documented here. Format:
   applying the profile, `skip_list` and `enable_list`, distinct from
   `supported` (implemented) and `outOfScope` (cannot run). ADR 0008.
 
-### Fixed - 2026-08-29 (issue 0014, found on freeipa)
+### Fixed - 2026-08-29 (found on freeipa)
 
 - A clip-chomped `shell` scalar keeps its trailing newline when its arguments
   are joined, so `command-instead-of-shell` counts it as a shell feature the
@@ -161,7 +237,7 @@ All notable changes to this project are documented here. Format:
 
 ## [0.4.0] - 2026-08-28
 
-### Fixed - 2026-08-28 (issue 0013, found on timothystewart6/k3s-ansible)
+### Fixed - 2026-08-28 (found on timothystewart6/k3s-ansible)
 
 - `exclude_paths` entries are matched with gitignore semantics, as
   ansible-lint does through pathspec: `**` globs now work, and a plain entry
@@ -176,7 +252,7 @@ All notable changes to this project are documented here. Format:
 
 ## [0.3.0] - 2026-08-28
 
-### Fixed - 2026-08-28 (issues 0010, 0011, 0012, found on kubernetes-sigs/kubespray)
+### Fixed - 2026-08-28 (found on kubernetes-sigs/kubespray)
 
 - A playbook whose first play is an `import_playbook` entry is now linted;
   it was previously skipped whole, later plays and their includes with it.

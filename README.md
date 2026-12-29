@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/arhuman/ansible-static-lint)](https://github.com/arhuman/ansible-static-lint/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/arhuman/ansible-static-lint.svg)](https://pkg.go.dev/github.com/arhuman/ansible-static-lint)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![KwalitAI score](https://www.kwalitai.com/r/arhuman/ansible-static-lint/badge.svg)](https://www.kwalitai.com/r/arhuman/ansible-static-lint)
 
 **A fast, offline static companion to ansible-lint, for editor-on-save,
 pre-commit, or a CI pre-check.** No Ansible runtime, no Python, no environment
@@ -30,7 +31,7 @@ collection resolution, schema validation and `--fix`.
 **Download the binary.** No Go, no Python, no Ansible:
 
 ```sh
-VERSION=0.7.0
+VERSION=0.8.0
 OS=$(uname -s | tr 'A-Z' 'a-z')
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -sSfL "https://github.com/arhuman/ansible-static-lint/releases/download/v${VERSION}/ansible-static-lint_${VERSION}_${OS}_${ARCH}.tar.gz" | tar -xz astl
@@ -66,12 +67,12 @@ still no Python at runtime: no interpreter starts when you run `astl`. Python
 is only the delivery mechanism. `pip install ansible-static-lint` works too, in
 a virtualenv.
 
-**In GitHub Actions.** Two lines, and the action fetches and checksum-verifies
-the binary for you:
+**In GitHub Actions.** Two lines, and the action fetches the binary and
+verifies its cosign signature and checksum for you:
 
 ```yaml
       - uses: actions/checkout@v7
-      - uses: arhuman/ansible-static-lint@v0.7.0
+      - uses: arhuman/ansible-static-lint@v0.8.0
 ```
 
 **As a pre-commit hook.** pre-commit installs astl in an isolated environment
@@ -83,7 +84,7 @@ cached binary.
 ```yaml
 repos:
   - repo: https://github.com/arhuman/ansible-static-lint
-    rev: v0.7.0
+    rev: v0.8.0
     hooks:
       - id: astl
 ```
@@ -107,7 +108,7 @@ needs no runtime at all, so a native Windows binary lints the same playbooks
 from PowerShell directly.
 
 ```powershell
-$TAG = "v0.7.0"
+$TAG = "v0.8.0"
 $VERSION = $TAG.TrimStart("v")
 Invoke-WebRequest "https://github.com/arhuman/ansible-static-lint/releases/download/$TAG/ansible-static-lint_${VERSION}_windows_amd64.zip" -OutFile astl.zip
 Expand-Archive astl.zip -DestinationPath .
@@ -124,7 +125,7 @@ In GitHub Actions the action runs on Windows runners too:
 runs-on: windows-latest
 steps:
   - uses: actions/checkout@v7
-  - uses: arhuman/ansible-static-lint@v0.7.0
+  - uses: arhuman/ansible-static-lint@v0.8.0
 ```
 
 What you do **not** need: WSL, a Linux container, a Python interpreter,
@@ -230,11 +231,34 @@ Adopting the fast tier costs no configuration, since `--ids upstream` is the
 default. [docs/ci.md](docs/ci.md) has the full workflows: action inputs, SARIF
 upload to GitHub code scanning, and the pre-commit variants.
 
+## Using astl in VS Code
+
+The [Red Hat Ansible extension](https://marketplace.visualstudio.com/items?itemName=redhat.ansible)
+can run astl in place of ansible-lint, which turns its lint on save from
+seconds into milliseconds. Point it at the binary in your user or workspace
+`settings.json`:
+
+```json
+{
+  "ansible.validation.lint.path": "/absolute/path/to/astl",
+  "ansible.validation.lint.arguments": "",
+  "ansible.validation.lint.autoFixOnSave": false,
+  "ansible.executionEnvironment.enabled": false
+}
+```
+
+Findings then show in the Problems panel on open and save, with a link to each
+rule's page. There is no autofix, and the 11 runtime-dependent rules stay with
+ansible-lint, so keep it in the deep tier above.
+[docs/editors.md](docs/editors.md) explains each setting and what changes
+compared with ansible-lint.
+
 ## Usage
 
 ```sh
 astl path/to/playbooks     # pep8 lines on stdout
 astl -f sarif .            # SARIF 2.1.0 instead, see docs/sarif.md
+astl -f codeclimate .      # CodeClimate JSON for editors, see docs/editors.md
 astl -c ci.ansible-lint .  # lint against a named config
 ```
 
@@ -267,7 +291,7 @@ what does not count as unchecked.
 both taxonomies are derived from.
 
 `--ids native` switches output to the native vocabulary: both the rule
-identifier and the message wording, in pep8 and SARIF alike. The default is
+identifier and the message wording, in pep8, SARIF and CodeClimate alike. The default is
 `--ids upstream`, which keeps the pep8 output byte for byte identical to
 ansible-lint's. The SARIF document is not held to that comparison and does not
 try to match upstream's own SARIF, for the reasons in
@@ -334,10 +358,10 @@ families, so it also doubles as the shortest tour of what astl catches.
 make check    # build + lint examples/, asserted against examples/expected.txt
 make test     # go test -race ./...
 make cover    # tests with coverage, fails below COVER_MIN
-make audit    # coverage gate + go mod verify + golangci-lint + govulncheck
+make audit    # coverage gate + go mod verify + golangci-lint + deadcode + govulncheck
 make parity   # pep8 output parity against the frozen ansible-lint corpus
 make bench    # both speed guards: noqa shape, then the corpus under 150 ms
-make ci       # tidy + audit + check + parity + bench, the gate before any commit
+make ci       # tidy + audit + workflows + check + parity + bench, the gate before any commit
 make tidy     # gofmt + go mod tidy
 ```
 

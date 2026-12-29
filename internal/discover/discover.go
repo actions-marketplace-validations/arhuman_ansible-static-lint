@@ -10,21 +10,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/arhuman/ansible-static-lint/internal/parse"
 	"github.com/arhuman/ansible-static-lint/internal/safeio"
 	"github.com/arhuman/ansible-static-lint/internal/yamllint"
-)
-
-// Kind names used by the rules. Kinds outside this set are still assigned but
-// carry no MVP rule.
-const (
-	KindPlaybook    = "playbook"
-	KindTasks       = "tasks"
-	KindHandlers    = "handlers"
-	KindMeta        = "meta"
-	KindMetaRuntime = "meta-runtime"
-	KindGalaxy      = "galaxy"
-	KindRole        = "role"
-	KindYAML        = "yaml"
 )
 
 type kindRule struct {
@@ -35,62 +23,42 @@ type kindRule struct {
 // kindTable mirrors ansible-lint's config.DEFAULT_KINDS. Order matters: the
 // first matching pattern wins.
 var kindTable = []kindRule{
-	{"jinja2", "**/*.j2"},
-	{"jinja2", "**/*.j2.*"},
-	{"yaml", ".github/**/*.{yaml,yml}"},
-	{"text", "**/templates/**/*.*"},
+	{parse.KindJinja2, "**/*.j2"},
+	{parse.KindJinja2, "**/*.j2.*"},
+	{parse.KindYAML, ".github/**/*.{yaml,yml}"},
+	{parse.KindText, "**/templates/**/*.*"},
 	{"execution-environment", "**/execution-environment.yml"},
 	{"ansible-lint-config", "**/.ansible-lint"},
 	{"ansible-lint-config", "**/.ansible-lint.{yaml,yml}"},
 	{"ansible-lint-config", "**/.config/ansible-lint.{yaml,yml}"},
 	{"ansible-navigator-config", "**/ansible-navigator.{yaml,yml}"},
 	{"inventory", "**/inventory/**.{yaml,yml}"},
-	{"requirements", "**/meta/requirements.{yaml,yml}"},
-	{KindGalaxy, "**/galaxy.yml"},
-	{"reno", "**/releasenotes/*/*.{yaml,yml}"},
-	{"vars", "**/{host_vars,group_vars,vars,defaults}/**/*.{yaml,yml}"},
-	{KindTasks, "**/tasks/**/*.{yaml,yml}"},
+	{parse.KindRequirements, "**/meta/requirements.{yaml,yml}"},
+	{parse.KindGalaxy, "**/galaxy.yml"},
+	{parse.KindReno, "**/releasenotes/*/*.{yaml,yml}"},
+	{parse.KindVars, "**/{host_vars,group_vars,vars,defaults}/**/*.{yaml,yml}"},
+	{parse.KindTasks, "**/tasks/**/*.{yaml,yml}"},
 	{"rulebook", "**/rulebooks/*.{yml,yaml}"},
 	{"play-argspec", "**/*.meta.{yaml,yml}"},
-	{KindPlaybook, "**/playbooks/*.{yml,yaml}"},
-	{KindPlaybook, "**/*playbook*.{yml,yaml}"},
-	{KindPlaybook, "**/extensions/patterns/*/playbooks/*.{yml,yaml}"},
-	{KindHandlers, "**/handlers/*.{yaml,yml}"},
-	{"test-meta", "**/tests/integration/targets/*/meta/main.{yaml,yml}"},
-	{KindMeta, "**/meta/main.{yaml,yml}"},
-	{KindMetaRuntime, "**/meta/runtime.{yaml,yml}"},
+	{parse.KindPlaybook, "**/playbooks/*.{yml,yaml}"},
+	{parse.KindPlaybook, "**/*playbook*.{yml,yaml}"},
+	{parse.KindPlaybook, "**/extensions/patterns/*/playbooks/*.{yml,yaml}"},
+	{parse.KindHandlers, "**/handlers/*.{yaml,yml}"},
+	{parse.KindTestMeta, "**/tests/integration/targets/*/meta/main.{yaml,yml}"},
+	{parse.KindMeta, "**/meta/main.{yaml,yml}"},
+	{parse.KindMetaRuntime, "**/meta/runtime.{yaml,yml}"},
 	{"role-arg-spec", "**/meta/argument_specs.{yaml,yml}"},
-	{"yaml", ".config/molecule/config.{yaml,yml}"},
-	{"requirements", "**/molecule/*/{collections,requirements}.{yaml,yml}"},
-	{"yaml", "**/molecule/*/{base,molecule}.{yaml,yml}"},
-	{"requirements", "**/requirements.{yaml,yml}"},
-	{KindPlaybook, "**/molecule/*/*.{yaml,yml}"},
-	{"yaml", "**/{.ansible-lint,.yamllint}"},
+	{parse.KindYAML, ".config/molecule/config.{yaml,yml}"},
+	{parse.KindRequirements, "**/molecule/*/{collections,requirements}.{yaml,yml}"},
+	{parse.KindYAML, "**/molecule/*/{base,molecule}.{yaml,yml}"},
+	{parse.KindRequirements, "**/requirements.{yaml,yml}"},
+	{parse.KindPlaybook, "**/molecule/*/*.{yaml,yml}"},
+	{parse.KindYAML, "**/{.ansible-lint,.yamllint}"},
 	{"changelog", "**/changelogs/changelog.{yaml,yml}"},
-	{"yaml", "**/*.{yaml,yml}"},
-	{"yaml", "**/.*.{yaml,yml}"},
-	{"sanity-ignore-file", "**/tests/sanity/ignore-*.txt"},
-	{"python", "**/*.py"},
-}
-
-// nonYAMLKinds are the kinds in kindTable whose files are not YAML documents.
-// They are discovered because astl has text-level rules for some of them (a
-// sanity ignore list) and because upstream's kind map names them, so failing to
-// parse one as YAML is the expected outcome rather than a file left unchecked.
-var nonYAMLKinds = map[string]bool{
-	"jinja2":             true,
-	"text":               true,
-	"python":             true,
-	"sanity-ignore-file": true,
-}
-
-// IsYAMLKind reports whether kind names files astl reads as YAML documents.
-// Callers use it to tell a parse failure that hid a file from the rules from
-// one that was never going to parse in the first place. An unknown kind counts
-// as YAML: kindTable is the only source of kinds, and every other entry in it
-// is a YAML document.
-func IsYAMLKind(kind string) bool {
-	return !nonYAMLKinds[kind]
+	{parse.KindYAML, "**/*.{yaml,yml}"},
+	{parse.KindYAML, "**/.*.{yaml,yml}"},
+	{parse.KindSanityIgnoreFile, "**/tests/sanity/ignore-*.txt"},
+	{parse.KindPython, "**/*.py"},
 }
 
 // compiledKindTable is kindTable with every pattern's brace expansion and
@@ -161,9 +129,9 @@ var builtinExcludes = []string{
 	".ruff_cache",
 }
 
-// Walk collects lintables under the given roots. excluded is a list of
+// WalkWithin collects lintables under the given roots. excluded is a list of
 // gitignore-style patterns (ansible-lint hands exclude_paths to pathspec's
-// GitIgnoreSpec, issue 0013): an unanchored name matches at any depth, a
+// GitIgnoreSpec): an unanchored name matches at any depth, a
 // slash anchors to the working directory, `**` spans segments.
 //
 // Discovery also applies builtinExcludes and, for every directory it enters,
@@ -178,9 +146,16 @@ var builtinExcludes = []string{
 // Failures on individual entries below a root are collected in soft and the
 // traversal continues, so one unreadable directory does not lose the rest of
 // the run; callers are expected to report them as warnings.
-func Walk(roots []string, excluded []string) (items []Item, soft []error, err error) {
+//
+// Entries are confined to project, the directory ProjectRoot returns for the
+// run. An entry below a root whose resolved path lies outside project is
+// skipped, as upstream's Runner.is_excluded skips it, so a symlink in the
+// linted tree cannot have astl read and report on a file elsewhere on the host. A root itself is always linted, wherever it is, as
+// upstream never excludes a path it was handed.
+func WalkWithin(project string, roots []string, excluded []string) (items []Item, soft []error, err error) {
 	w := &walk{
 		wd:         WorkingDir(),
+		project:    project,
 		excluded:   yamllint.ParsePathSpec(append(append([]string{}, builtinExcludes...), excluded...)),
 		seen:       map[string]bool{},
 		gitignores: map[string]*yamllint.PathSpec{},
@@ -206,12 +181,13 @@ func Walk(roots []string, excluded []string) (items []Item, soft []error, err er
 
 // walk holds the state the traversal callback accumulates, so that visiting an
 // entry stays a named method instead of a closure over six locals. wd is
-// resolved once per Walk because rendering a display path needs it for every
-// entry. root is the root currently being walked, the one path exclusions do
-// not apply to. gitignores maps a directory to the spec its own `.gitignore`
+// resolved once per WalkWithin because rendering a display path needs it for every
+// entry. root is the root currently being walked, the one path exclusions and
+// project containment do not apply to. gitignores maps a directory to the spec its own `.gitignore`
 // compiled to.
 type walk struct {
 	wd         string
+	project    string
 	root       string
 	excluded   *yamllint.PathSpec
 	gitignores map[string]*yamllint.PathSpec
@@ -239,11 +215,8 @@ func (w *walk) visit(p string, d fs.DirEntry, err error) error {
 	if !ok {
 		return nil
 	}
-	// Kind patterns are `**/`-anchored, so they match the full path regardless
-	// of which root the walk started from. They are matched against the
-	// resolved path because that is the one upstream classifies: a symlink
-	// `tasks/main.yml -> ../vars/data.yml` is a vars file to ansible-lint, not
-	// a tasks file.
+	// Classify the resolved path, as upstream does: a symlink
+	// `tasks/main.yml -> ../vars/data.yml` is a vars file to ansible-lint.
 	kind := KindOf(filepath.ToSlash(target))
 	if kind == "" {
 		return nil
@@ -286,20 +259,12 @@ func resolveLink(p string, d fs.DirEntry) (string, bool) {
 // regularSize returns the size of the file p will be read as, and false when it
 // is not a regular file and so is not lintable at all.
 //
-// The size is read here rather than in the workers because the walk already
-// holds the directory entry, and it is what sizes the memory budget: the
-// workers admit a file by the bytes it declares before paying to read them.
-//
-// Which means the entry has to describe the thing that will actually be read.
-// WalkDir does not follow symlinks, so d.Info() lstats the link and reports the
-// length of its target's path, while the read follows it. A repository could
-// ship `playbook.yml -> /dev/zero` and be admitted as a 9 byte file. Resolving
-// the link fixes both halves: the budget sees the real size, and a link to
-// something that is not a file is dropped here rather than read.
-//
-// Dropping it also matches upstream, which collects a path only when
-// Path.is_file() holds, and that follows the link too. A symlink to an ordinary
-// file stays lintable, as it is for ansible-lint.
+// The walk already holds the entry, and the workers admit a file to the memory
+// budget by this size before reading it, so it must describe what will be read.
+// d.Info() lstats a symlink, which would admit `playbook.yml -> /dev/zero` as a
+// 9 byte file; resolving the link gives the real size and drops a link to a
+// non-file, as upstream's Path.is_file() does. A symlink to an ordinary file
+// stays lintable, as it is for ansible-lint.
 func regularSize(p string, d fs.DirEntry) (int64, bool) {
 	if d.Type().IsRegular() {
 		info, err := d.Info()
@@ -342,7 +307,7 @@ func (w *walk) visitDir(p string) error {
 	if isRoleDir(p) {
 		// A role is a directory, so it contributes no source bytes of its own:
 		// the files inside it are discovered and sized separately.
-		w.add(p, KindRole, 0)
+		w.add(p, parse.KindRole, 0)
 	}
 	return nil
 }
@@ -373,7 +338,7 @@ func (w *walk) loadGitignore(dir string) {
 }
 
 func (w *walk) add(abs, kind string, size int64) {
-	if kind == "" || w.seen[abs] {
+	if kind == "" || w.seen[abs] || (abs != w.root && !insideDir(w.project, abs)) {
 		return
 	}
 	w.seen[abs] = true
@@ -401,7 +366,7 @@ func hasRoleSubdirs(dir string) bool {
 // namespace-style folder rather than a role itself. Either way the candidate
 // must carry a canonical role subdirectory (upstream's _has_role_subdirs
 // guard, their #5079): a container directory holding only nested sub-roles is
-// not a role (astl issue 0011).
+// not a role.
 func isRoleDir(dir string) bool {
 	if !hasRoleSubdirs(dir) {
 		return false
@@ -414,13 +379,13 @@ func isRoleDir(dir string) bool {
 	return grand == "roles" && !looksLikeRole(filepath.Dir(dir))
 }
 
-// WorkingDir returns the base Walk renders its relative display paths against:
+// WorkingDir returns the base WalkWithin renders its relative display paths against:
 // the process working directory with every symlink component resolved, or ""
-// when it cannot be read, in which case Walk prints absolute paths.
+// when it cannot be read, in which case WalkWithin prints absolute paths.
 //
 // It is exported so a report that carries relative paths can also declare the
 // directory they are relative to, and be guaranteed to declare the same one
-// Walk used.
+// WalkWithin used.
 //
 // The working directory is resolved for the same reason the entries are: a
 // resolved symlink target has to be comparable to it, or a file inside the tree

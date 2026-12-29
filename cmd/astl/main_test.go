@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -125,7 +127,7 @@ func TestRunViolationsExitTwo(t *testing.T) {
 // ansible-lint is the compatibility contract.
 func TestRunDefaultPEP8OutputIsUnchanged(t *testing.T) {
 	path := fixture(t, dirtyPlaybook)
-	shown := reported(t, path)
+	shown := filepath.ToSlash(reported(t, path))
 	want := shown + ":2:3: name[play][/]: All plays should be named.\n" +
 		shown + ":4: name[missing][/]: All tasks should be named.\n"
 	for _, args := range [][]string{{path}, {"--ids", "upstream", path}} {
@@ -143,7 +145,7 @@ func TestRunDefaultPEP8OutputIsUnchanged(t *testing.T) {
 // together, in both output formats.
 func TestRunNativeIDs(t *testing.T) {
 	path := fixture(t, dirtyPlaybook)
-	shown := reported(t, path)
+	shown := filepath.ToSlash(reported(t, path))
 	want := shown + ":2:3: name.play-missing: This play has no name. Add one so logs can identify it.\n" +
 		shown + ":4: name.task-missing: This task has no name. Add one so logs can identify it.\n"
 	code, stdout, stderr := runCLI(t, "--ids", "native", path)
@@ -252,6 +254,9 @@ func TestRunMissingPathIsFatal(t *testing.T) {
 }
 
 func TestRunUnreadableFileWarnsAndContinues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod cannot make a file unreadable on Windows, only read-only")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores file permissions")
 	}
@@ -303,6 +308,9 @@ func TestUnparsableFileIsReportedAndNotClean(t *testing.T) {
 
 // An unreadable file is the same failure arriving by a different route.
 func TestUnreadableFileIsNotClean(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod cannot make a file unreadable on Windows, only read-only")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0o000 file regardless of its mode")
 	}
@@ -435,7 +443,7 @@ func configuredRepo(t *testing.T, playbook, config string) string {
 	return "site-playbook.yml"
 }
 
-// TestConfigIsFoundUnderConfigDir is issue 0007 end to end, on the shape that
+// TestConfigIsFoundUnderConfigDir covers config discovery end to end, on the shape that
 // found it: dell/omnia keeps its policy at `.config/ansible-lint.yml` and no
 // `.ansible-lint`, so astl applied none of it.
 func TestConfigIsFoundUnderConfigDir(t *testing.T) {
@@ -494,7 +502,7 @@ func TestConfigFlagRejectsAMissingFile(t *testing.T) {
 	}
 }
 
-// TestWarnListPrintsAndPasses is issue 0004 end to end, and the exit code is
+// TestWarnListPrintsAndPasses covers warn_list end to end, and the exit code is
 // the half that matters: astl used to fail a build whose own CI was green.
 // Upstream reports `Passed: 0 failure(s), 1 warning(s)` on this shape.
 func TestWarnListPrintsAndPasses(t *testing.T) {
@@ -523,7 +531,7 @@ func TestWarnListLeavesOtherRulesFailing(t *testing.T) {
 	}
 }
 
-// TestProfileDropsRulesOutsideIt is issue 0005 end to end.
+// TestProfileDropsRulesOutsideIt covers profile selection end to end.
 func TestProfileDropsRulesOutsideIt(t *testing.T) {
 	path := configuredRepo(t, runOncePlaybook, "profile: production\n")
 
@@ -750,7 +758,12 @@ func TestSARIFDeclaresTheWorkingDirectory(t *testing.T) {
 	// discover.WorkingDir resolves symlinks, which is what a macOS temporary
 	// directory needs, and is the same base the relative result paths were
 	// computed against.
-	want := "file://" + discover.WorkingDir() + "/"
+	// On Windows the drive path gains a leading slash: file:///C:/Users/...
+	wd := filepath.ToSlash(discover.WorkingDir())
+	if !strings.HasPrefix(wd, "/") {
+		wd = "/" + wd
+	}
+	want := "file://" + wd + "/"
 	if inv.WorkingDirectory.URI != want {
 		t.Errorf("workingDirectory uri = %q, want %q", inv.WorkingDirectory.URI, want)
 	}
@@ -792,5 +805,268 @@ func TestSARIFScopeFollowsTheConfig(t *testing.T) {
 	}
 	if !slices.Contains(enabled, "no-log-password") {
 		t.Errorf("enable_list rule not declared enabled: %v", enabled)
+	}
+}
+
+// writeTree creates each file under dir, with its parent directories.
+func writeTree(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// lowerNamedTasks is a task list whose only finding is name[casing] at 2:9.
+const lowerNamedTasks = "---\n" +
+	"- name: lower\n" +
+	"  ansible.builtin.debug:\n" +
+	"    msg: x\n"
+
+// TestRunSkipsASymlinkOutsideTheRepository is review reproduction R1 end to
+// end: the link's target is neither read nor printed, as with ansible-lint.
+func TestRunSkipsASymlinkOutsideTheRepository(t *testing.T) {
+	dir := reported(t, t.TempDir())
+	writeTree(t, dir, map[string]string{
+		"repo/.git/HEAD":     "ref: refs/heads/main\n",
+		"repo/site.yml":      cleanPlaybook,
+		"outside/secret.yml": dirtyPlaybook,
+	})
+	if err := os.Symlink("../outside/secret.yml", filepath.Join(dir, "repo", "playbook.yml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(filepath.Join(dir, "repo"))
+
+	code, stdout, stderr := runCLI(t, ".")
+	if stdout != "" || code != exitClean {
+		t.Fatalf("exit %d, stdout %q, stderr %q: want a clean run that never reads the link's target", code, stdout, stderr)
+	}
+}
+
+// TestDiscoveredConfigMarksTheProjectRoot pins that the config file the search
+// found, not just one named by -c, marks the root, as upstream passes the file
+// it loaded. `sub` has a config of its own, so the config names alone would
+// stop at `sub` and drop the include of `../common.yml`.
+func TestDiscoveredConfigMarksTheProjectRoot(t *testing.T) {
+	dir := reported(t, t.TempDir())
+	writeTree(t, dir, map[string]string{
+		".ansible-lint":     "skip_list: []\n",
+		"sub/.ansible-lint": "skip_list: []\n",
+		"sub/site.yml": "---\n" +
+			"- name: P\n" +
+			"  hosts: localhost\n" +
+			"  tasks:\n" +
+			"    - name: Inc\n" +
+			"      ansible.builtin.include_tasks: ../common.yml\n",
+		"common.yml": lowerNamedTasks,
+	})
+	t.Chdir(dir)
+
+	_, stdout, stderr := runCLI(t, "sub")
+	want := "common.yml:2:9: name[casing][/]: All names should start with an uppercase letter.\n"
+	if stdout != want {
+		t.Fatalf("stdout = %q (stderr %q), want %q", stdout, stderr, want)
+	}
+}
+
+// TestConfigOutsideTheTreeConfinesTheWalk pins an upstream consequence of the
+// root search: with no .git in the way, a -c file elsewhere makes its own
+// directory the root. A file named on the command line is still linted; the
+// files a walk of `.` finds are outside the root and are not.
+func TestConfigOutsideTheTreeConfinesTheWalk(t *testing.T) {
+	dir := reported(t, t.TempDir())
+	writeTree(t, dir, map[string]string{
+		"proj/site-playbook.yml": dirtyPlaybook,
+		"else/policy.yml":        "skip_list: []\n",
+	})
+	t.Chdir(filepath.Join(dir, "proj"))
+	policy := filepath.Join(dir, "else", "policy.yml")
+
+	if code, stdout, _ := runCLI(t, "-c", policy, "site-playbook.yml"); code != exitViolations || stdout == "" {
+		t.Errorf("explicit file: exit %d, stdout %q, want its findings", code, stdout)
+	}
+	if code, stdout, _ := runCLI(t, "-c", policy, "."); code != exitClean || stdout != "" {
+		t.Errorf("walked directory: exit %d, stdout %q, want nothing linted", code, stdout)
+	}
+}
+
+// A filename is chosen by the linted repository, and stderr reaches the CI log
+// as it is. A newline in one let a pull request print a line of its choosing,
+// which GitHub Actions parses as a workflow command.
+func TestStderrCannotForgeAWorkflowCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows forbids newlines and colons in filenames")
+	}
+	path := filepath.Join(t.TempDir(), "x\n::error file=README.md,line=1::forged\n\x1b]0;T\x07q.yml")
+	if err := os.WriteFile(path, []byte("  [[[ not yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := runCLI(t, path)
+	if code != exitIncomplete {
+		t.Errorf("got exit %d (stderr %q), want %d", code, stderr, exitIncomplete)
+	}
+	for line := range strings.Lines(stderr) {
+		if strings.HasPrefix(line, "::") {
+			t.Errorf("stderr carries a forged workflow command: %q", stderr)
+		}
+	}
+	if i := strings.IndexFunc(strings.ReplaceAll(stderr, "\n", ""), func(r rune) bool { return r < 0x20 }); i >= 0 {
+		t.Errorf("stderr carries a control character at %d: %q", i, stderr)
+	}
+}
+
+// The filter applies to arguments only: the format string is astl's own and
+// keeps its line breaks, while every verb still renders as it asked.
+func TestDiagFiltersArgumentsNotFormat(t *testing.T) {
+	var b strings.Builder
+	diag(&b, "astl: %v %s %q %d\n\n", errors.New("a\nb\x1b[31mc"), "d\u009be", "f", 7)
+	if got, want := b.String(), "astl: ab[31mc de \"f\" 7\n\n"; got != want {
+		t.Errorf("diag wrote %q, want %q", got, want)
+	}
+}
+
+// vscodeRepo is a working directory holding one playbook, as the Ansible VS
+// Code extension runs the linter from the workspace folder. It returns the
+// playbook's absolute path, which is what the extension passes.
+func vscodeRepo(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "site-playbook.yml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	return path
+}
+
+type cliIssue struct {
+	Type        string `json:"type"`
+	CheckName   string `json:"check_name"`
+	Description string `json:"description"`
+	Severity    string `json:"severity"`
+	URL         string `json:"url"`
+	Location    struct {
+		Path  string `json:"path"`
+		Lines struct {
+			Begin int `json:"begin"`
+		} `json:"lines"`
+		Positions struct {
+			Begin struct {
+				Line int `json:"line"`
+			} `json:"begin"`
+		} `json:"positions"`
+	} `json:"location"`
+}
+
+func vscodeRun(t *testing.T, extra ...string) (int, []cliIssue, string) {
+	t.Helper()
+	code, stdout, stderr := runCLI(t, extra...)
+	var issues []cliIssue
+	if err := json.Unmarshal([]byte(stdout), &issues); err != nil {
+		t.Fatalf("stdout is not a JSON array (exit %d, stderr %q): %v\n%s", code, stderr, err, stdout)
+	}
+	return code, issues, stderr
+}
+
+// TestCodeClimateForVSCode runs the exact command line the extension sends.
+func TestCodeClimateForVSCode(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook)
+	code, issues, _ := vscodeRun(t, "--offline", "--nocolor", "-f", "codeclimate", path)
+	if code != exitViolations {
+		t.Errorf("got exit %d, want %d", code, exitViolations)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("got %d issues, want 2: %+v", len(issues), issues)
+	}
+	play, task := issues[0], issues[1]
+	if play.Type != "issue" || play.CheckName != "name[play]" || play.Severity != "major" ||
+		play.Description != "All plays should be named." || play.URL != "https://docs.ansible.com/projects/lint/rules/name/" {
+		t.Errorf("first issue = %+v", play)
+	}
+	if play.Location.Path != "site-playbook.yml" || play.Location.Positions.Begin.Line != 2 {
+		t.Errorf("first location = %+v, want site-playbook.yml positions line 2", play.Location)
+	}
+	if task.CheckName != "name[missing]" || task.Location.Lines.Begin != 4 {
+		t.Errorf("second issue = %+v, want name[missing] at lines.begin 4", task)
+	}
+}
+
+func TestCodeClimateCleanFileIsAnEmptyArray(t *testing.T) {
+	path := vscodeRepo(t, cleanPlaybook)
+	code, stdout, stderr := runCLI(t, "--offline", "--nocolor", "-f", "codeclimate", path)
+	if code != exitClean || strings.TrimSpace(stdout) != "[]" {
+		t.Errorf("exit %d, stdout %q (stderr %q), want 0 and []", code, stdout, stderr)
+	}
+}
+
+func TestCodeClimateNativeIDs(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook)
+	_, issues, _ := vscodeRun(t, "--ids", "native", "-f", "codeclimate", path)
+	if len(issues) == 0 || issues[0].CheckName != "name.play-missing" ||
+		issues[0].Description != "This play has no name. Add one so logs can identify it." {
+		t.Errorf("issues = %+v, want the native id and wording", issues)
+	}
+}
+
+// TestCodeClimateReportsAnUncheckedFile pins that a broken file shows up in the
+// editor, which ignores the exit code once stdout holds JSON.
+func TestCodeClimateReportsAnUncheckedFile(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook+"  [[[ not yaml\n")
+	code, issues, stderr := vscodeRun(t, "--offline", "--nocolor", "-f", "codeclimate", path)
+	if code != exitIncomplete {
+		t.Errorf("got exit %d, want %d", code, exitIncomplete)
+	}
+	if !strings.Contains(stderr, "not checked") {
+		t.Errorf("stderr = %q, want the unchecked file still reported there", stderr)
+	}
+	i := slices.IndexFunc(issues, func(i cliIssue) bool { return i.CheckName == "astl[unchecked]" })
+	if i < 0 {
+		t.Fatalf("issues = %+v, want an astl[unchecked] issue", issues)
+	}
+	got := issues[i]
+	if got.Severity != "major" || got.Location.Path != "site-playbook.yml" || got.Location.Lines.Begin != 1 {
+		t.Errorf("unchecked issue = %+v", got)
+	}
+	if !strings.Contains(got.Description, "not valid YAML") || strings.HasPrefix(got.Description, "astl: ") {
+		t.Errorf("description = %q, want the reason without the astl: prefix", got.Description)
+	}
+}
+
+// TestFixIsRefused: astl rewrites nothing, and empty stdout is what makes the
+// extension show the message to the user.
+func TestFixIsRefused(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook)
+	code, stdout, stderr := runCLI(t, "--offline", "--nocolor", "-f", "codeclimate", "--fix", path)
+	if code != exitError || stdout != "" {
+		t.Errorf("exit %d, stdout %q, want %d and nothing on stdout", code, stdout, exitError)
+	}
+	if !strings.Contains(stderr, "astl: --fix is not supported; disable ansible.validation.lint.autoFixOnSave") {
+		t.Errorf("stderr = %q, want the setting to turn off named", stderr)
+	}
+}
+
+// TestPolicyFlagsStayFatal: an ignored --profile would change the verdict
+// without saying so.
+func TestPolicyFlagsStayFatal(t *testing.T) {
+	code, stdout, _ := runCLI(t, "--profile", "min", fixture(t, cleanPlaybook))
+	if code != exitError || stdout != "" {
+		t.Errorf("exit %d, stdout %q, want %d and nothing on stdout", code, stdout, exitError)
+	}
+}
+
+// TestOfflineAndNocolorChangeNothing guards the parity surface: the flags are
+// accepted for ansible-lint compatibility and must not touch pep8 output.
+func TestOfflineAndNocolorChangeNothing(t *testing.T) {
+	path := fixture(t, dirtyPlaybook)
+	wantCode, want, _ := runCLI(t, path)
+	code, got, _ := runCLI(t, "--offline", "--nocolor", path)
+	if code != wantCode || got != want {
+		t.Errorf("exit %d, stdout %q, want %d, %q", code, got, wantCode, want)
 	}
 }

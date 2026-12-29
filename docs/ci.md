@@ -23,13 +23,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: arhuman/ansible-static-lint@v0.2.0
+      - uses: arhuman/ansible-static-lint@v0.8.0
 ```
 
-The action downloads a release binary and checks it against the published
-checksums, so the job needs neither Go nor Python. Its inputs are `paths`,
+The action downloads a release binary, verifies the release's cosign signature
+and then the binary's checksum, so the job needs neither Go nor Python.
+Verification is not optional: a `version` before v0.1.2, the first release with
+a Sigstore bundle, fails the step. Its inputs are `paths`,
 `version`, `format`, `ids`, `config`, `output`, `working-directory` and
 `fail-on-findings`; it outputs `exit-code`. See [action.yml](../action.yml).
+`version` defaults to the release the action shipped with, so the action's pin
+is also the binary's.
 Pin it to a commit SHA if your policy requires it, as this repository does for
 its own workflows.
 
@@ -43,7 +47,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: arhuman/ansible-static-lint@v0.7.0
+      - uses: arhuman/ansible-static-lint@v0.8.0
 ```
 
 Without the action, install the binary yourself:
@@ -77,7 +81,7 @@ while the log looks like an ordinary lint failure. Let the upload run, then
 decide:
 
 ```yaml
-      - uses: arhuman/ansible-static-lint@v0.2.0
+      - uses: arhuman/ansible-static-lint@v0.8.0
         id: astl
         with:
           format: sarif
@@ -103,7 +107,7 @@ reach code scanning and the job still goes red. Drop either that input or the
 ```yaml
 repos:
   - repo: https://github.com/arhuman/ansible-static-lint
-    rev: v0.7.0
+    rev: v0.8.0
     hooks:
       - id: astl
 ```

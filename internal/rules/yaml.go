@@ -16,9 +16,8 @@ func yamlRules(f *parse.File, opt Options) []Finding {
 	if !isYAMLBaseKind(f.Path, f.Kind) {
 		return nil
 	}
-	// yamllint's `ignore` patterns skip the yaml family for a file while every
-	// other rule still lints it, so this is scoped to yamlRules rather than to
-	// discovery. A nil config is an ignored path.
+	// yamllint's `ignore` drops only the yaml family for a file, so it is scoped
+	// here rather than in discovery. A nil config is an ignored path.
 	cfg := opt.yamllintConfig().ForFile(f.Path)
 	if cfg == nil {
 		return nil
@@ -39,8 +38,7 @@ func yamlRules(f *parse.File, opt Options) []Finding {
 // jinja2 templates and files under a templates/ directory are not YAML, all
 // *.yml/*.yaml plus the extensionless lint configs are.
 func isYAMLBaseKind(p, kind string) bool {
-	switch kind {
-	case "jinja2", "text", "python", "sanity-ignore-file":
+	if !parse.IsYAMLKind(kind) {
 		return false
 	}
 	base := path.Base(p)
@@ -138,20 +136,7 @@ func yamlFinding(f *parse.File, p yamllint.Problem) Finding {
 			"Too many spaces after hyphen",
 			"More than one space follows the list hyphen. Keep exactly one.")
 	case "indentation":
-		switch len(p.Args) {
-		case 2:
-			return yamlAt(f, p, "yaml[indentation]",
-				fmt.Sprintf("Wrong indentation: expected %d but found %d", p.Args...),
-				fmt.Sprintf("This element sits at column %[2]d, its structure wants %[1]d. Re-indent it.", p.Args...))
-		case 1:
-			return yamlAt(f, p, "yaml[indentation]",
-				fmt.Sprintf("Wrong indentation: expected at least %d", p.Args...),
-				fmt.Sprintf("This element is not indented past its parent. Move it to column %d or beyond.", p.Args...))
-		default:
-			return yamlAt(f, p, "yaml[indentation]",
-				"Cannot infer indentation: unexpected token",
-				"The token layout defeats indentation inference. Check the structure around this line.")
-		}
+		return yamlIndentation(f, p)
 	case "key-duplicates":
 		return yamlAt(f, p, "yaml[key-duplicates]",
 			fmt.Sprintf(`Duplication of key "%s" in mapping`, pyLower(p.Args[0])),
@@ -194,6 +179,25 @@ func yamlFinding(f *parse.File, p yamllint.Problem) Finding {
 		return yamlAt(f, p, "yaml[truthy]",
 			fmt.Sprintf("Truthy value should be one of [%s]", p.Args...),
 			fmt.Sprintf("A bare YAML 1.1 boolean is ambiguous. Write one of %s instead.", p.Args...))
+	}
+}
+
+// yamlIndentation words an indentation problem; its argument count says which
+// of the three descriptions it carries.
+func yamlIndentation(f *parse.File, p yamllint.Problem) Finding {
+	switch len(p.Args) {
+	case 2:
+		return yamlAt(f, p, "yaml[indentation]",
+			fmt.Sprintf("Wrong indentation: expected %d but found %d", p.Args...),
+			fmt.Sprintf("This element sits at column %[2]d, its structure wants %[1]d. Re-indent it.", p.Args...))
+	case 1:
+		return yamlAt(f, p, "yaml[indentation]",
+			fmt.Sprintf("Wrong indentation: expected at least %d", p.Args...),
+			fmt.Sprintf("This element is not indented past its parent. Move it to column %d or beyond.", p.Args...))
+	default:
+		return yamlAt(f, p, "yaml[indentation]",
+			"Cannot infer indentation: unexpected token",
+			"The token layout defeats indentation inference. Check the structure around this line.")
 	}
 }
 
